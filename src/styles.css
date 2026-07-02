@@ -69,7 +69,6 @@ button {
 }
 
 .eyebrow,
-.source-note,
 .airport-row,
 .signals-grid div,
 .sources-grid a,
@@ -127,22 +126,27 @@ button {
 .estimate-panel {
   position: relative;
   display: grid;
-  gap: 12px;
-  min-height: 330px;
-  padding: 24px;
+  gap: 9px;
+  padding: 20px;
   overflow: hidden;
   align-content: start;
   color: #fff;
   background:
     linear-gradient(145deg, rgba(255, 104, 169, 0.96), rgba(255, 157, 73, 0.92)),
     #f87171;
+  cursor: pointer;
+}
+
+.estimate-panel:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 3px;
 }
 
 .estimate-panel::before {
   position: absolute;
   inset: 18px 18px auto auto;
-  width: 90px;
-  height: 90px;
+  width: 72px;
+  height: 72px;
   content: "";
   background: rgba(255, 255, 255, 0.18);
   border-radius: 999px;
@@ -151,8 +155,8 @@ button {
 .estimate-panel strong {
   position: relative;
   margin-top: 2px;
-  font-size: clamp(4.2rem, 11vw, 6.6rem);
-  line-height: 0.82;
+  font-size: clamp(3.8rem, 10vw, 5.6rem);
+  line-height: 0.8;
   letter-spacing: 0;
 }
 
@@ -166,24 +170,42 @@ button {
   background: rgba(255, 176, 211, 0.13);
 }
 
+.precheck-estimate.is-unavailable {
+  background:
+    linear-gradient(145deg, rgba(91, 82, 105, 0.96), rgba(43, 38, 53, 0.98)),
+    #2b2635;
+}
+
+.estimate-panel .precheck-status {
+  max-width: calc(100% - 72px);
+  font-size: clamp(2.7rem, 9vw, 4.8rem);
+  line-height: 0.95;
+}
+
 .estimate-hourglass,
-.estimate-history {
+.estimate-precheck {
   position: absolute;
   z-index: 1;
   top: 18px;
   right: 18px;
   display: grid;
   place-items: center;
-  width: 90px;
-  height: 90px;
+  width: 72px;
+  height: 72px;
   color: #ffb0d3;
 }
 
-.estimate-history {
+.estimate-hourglass > svg,
+.estimate-precheck > svg {
+  width: 30px;
+  height: 30px;
+}
+
+.estimate-precheck {
   color: rgba(255, 255, 255, 0.9);
 }
 
-.estimate-history svg {
+.estimate-precheck svg {
   filter: drop-shadow(0 6px 12px rgba(111, 30, 81, 0.24));
 }
 
@@ -199,10 +221,10 @@ button {
 
 .hourglass-sand::before {
   position: absolute;
-  top: 35px;
-  left: 42px;
-  width: 6px;
-  height: 6px;
+  top: 27px;
+  left: 34px;
+  width: 5px;
+  height: 5px;
   content: "";
   background: #ffd074;
   border-radius: 50% 50% 45% 45%;
@@ -211,10 +233,10 @@ button {
 
 .hourglass-sand::after {
   position: absolute;
-  bottom: 34px;
-  left: 39px;
-  width: 12px;
-  height: 5px;
+  bottom: 27px;
+  left: 31px;
+  width: 10px;
+  height: 4px;
   content: "";
   background: #ffd074;
   border-radius: 50% 50% 3px 3px;
@@ -222,8 +244,8 @@ button {
 
 .hourglass-sand i {
   position: absolute;
-  top: 42px;
-  left: 44px;
+  top: 34px;
+  left: 35px;
   width: 2px;
   height: 3px;
   background: #fff0bd;
@@ -232,12 +254,12 @@ button {
 }
 
 .hourglass-sand i:nth-child(2) {
-  left: 45px;
+  left: 36px;
   animation-delay: 0.46s;
 }
 
 .hourglass-sand i:nth-child(3) {
-  left: 43px;
+  left: 34px;
   animation-delay: 0.92s;
 }
 
@@ -268,7 +290,6 @@ button {
 .estimate-range,
 .airport-heading p,
 .airport-row small,
-.source-note p,
 .region {
   color: #beb4cd;
 }
@@ -291,14 +312,19 @@ button {
 
 .estimate-location {
   color: #fff;
-  font-size: 1.05rem;
+  font-size: 0.92rem;
   font-weight: 900;
+}
+
+.estimate-range {
+  font-size: 0.82rem;
 }
 
 .estimate-note {
   max-width: 320px;
   margin: 0;
   color: rgba(255, 255, 255, 0.78);
+  font-size: 0.82rem;
   line-height: 1.4;
 }
 
@@ -306,10 +332,11 @@ button {
   display: flex;
   align-items: center;
   gap: 7px;
-  margin-top: auto;
+  margin-top: 2px;
   color: rgba(255, 255, 255, 0.72);
-  font-size: 0.82rem;
+  font-size: 0.74rem;
   font-weight: 800;
+  text-decoration: none;
 }
 
 .estimate-age svg {
@@ -407,9 +434,40 @@ button {
   backdrop-filter: blur(18px);
 }
 
-.report-panel label {
+.report-fields {
   display: grid;
   gap: 8px;
+}
+
+.report-queue-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  background: #241f33;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 14px;
+}
+
+.report-queue-switch button {
+  min-height: 36px;
+  padding: 0 8px;
+  color: #a99fb7;
+  background: transparent;
+  border: 0;
+  border-radius: 10px;
+  font-size: 0.75rem;
+  font-weight: 900;
+}
+
+.report-queue-switch button.selected {
+  color: #241423;
+  background: linear-gradient(145deg, #ff8fc5, #ffbd65);
+}
+
+.report-queue-switch button:disabled {
+  cursor: not-allowed;
+  opacity: 0.38;
 }
 
 .report-panel span {
@@ -616,6 +674,32 @@ button {
   box-shadow: 0 30px 100px rgba(0, 0, 0, 0.55);
 }
 
+.reports-modal {
+  grid-template-rows: auto minmax(0, 1fr);
+  height: auto;
+  max-height: min(620px, calc(100dvh - 40px));
+}
+
+.modal-report-list {
+  min-height: 160px;
+  padding: 1px 2px;
+  overflow: hidden;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.modal-report-list .report-list-items {
+  max-height: min(420px, calc(100dvh - 190px));
+}
+
+.modal-report-list .picker-empty {
+  align-self: center;
+  margin: auto;
+}
+
 .picker-header {
   display: flex;
   align-items: center;
@@ -819,37 +903,10 @@ button {
   line-height: 1.25;
 }
 
-.source-note {
-  gap: 10px;
-  align-items: flex-start;
-  padding: 14px;
-  background: rgba(255, 177, 79, 0.1);
-  border: 1px solid rgba(255, 177, 79, 0.18);
-  border-radius: 20px;
-}
-
-.source-note p {
-  margin: 0;
-}
-
-.source-note svg {
-  flex: 0 0 auto;
-  color: #ffbd65;
-}
-
-.source-note a {
-  color: #ffb0d3;
-  font-weight: 900;
-}
-
 @media (max-width: 900px) {
   .app-shell {
     width: min(100%, 520px);
     padding: 14px;
-  }
-
-  .estimate-panel {
-    min-height: 260px;
   }
 
   .estimate-grid {
@@ -898,11 +955,20 @@ button {
     padding: 12px;
   }
 
+  .reports-backdrop {
+    place-items: center;
+  }
+
   .picker-modal {
     width: 100%;
     height: calc(100dvh - 24px);
     padding: 16px;
     border-radius: 24px 24px 14px 14px;
+  }
+
+  .reports-modal {
+    height: auto;
+    max-height: calc(100dvh - 24px);
   }
 
   .report-row span {

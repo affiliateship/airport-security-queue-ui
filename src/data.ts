@@ -4,6 +4,8 @@ export type Airport = {
   city: string;
   country: string;
   region: "United States" | "International";
+  timeZoneId?: string;
+  tsaPrecheckAvailable?: boolean;
   terminals: string[];
   baselineWait: number;
   annualPassengers: number;

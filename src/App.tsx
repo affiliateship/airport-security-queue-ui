@@ -1,10 +1,8 @@
 import {
-  BadgeInfo,
   CalendarDays,
   Clock3,
   Database,
   ExternalLink,
-  History,
   Hourglass,
   Minus,
   Plane,
@@ -15,50 +13,43 @@ import {
   UsersRound,
   X
 } from "lucide-react";
-import { type FormEvent, useEffect, useMemo, useState } from "react";
-import { airports } from "./data";
+import { type FormEvent, type KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo, useState } from "react";
+import {
+  ApiError,
+  createWaitReport,
+  getEstimate,
+  getReporterId,
+  listAirports,
+  type EstimateResponse,
+  type QueueType
+} from "./api";
+import { formatAirportLocalTime, getAirportTimeZone, getHourInTimeZone } from "./airportTimeZones";
+import type { Airport } from "./data";
 
-const profileAdjustments = { Regional: -4, Large: 0, "Major hub": 5, "Mega hub": 8 };
-const reportStorageKey = "airport-security-user-wait-reports";
-const reportExpirationMs = 1000 * 60 * 60 * 4;
-const submissionCooldownMs = 1000 * 60 * 5;
+const submissionCooldownMs = 1000 * 60;
 const worldRankingSourceUrl =
   "https://en.wikipedia.org/wiki/List_of_busiest_airports_by_passenger_traffic#2024_statistics";
+const tsaPreCheckUrl = "https://www.tsa.gov/precheck";
 
-type UserWaitReport = {
-  airportCode: string;
-  terminal: string;
-  minutes: number;
-  createdAt: number;
-};
-
-type EstimateView = "historical" | "user";
+type EstimateView = "precheck" | "general";
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(Math.max(value, min), max);
 }
 
-function getTimeBandMultiplier(hour: number) {
-  if ((hour >= 5 && hour <= 8) || (hour >= 16 && hour <= 19)) return 1.25;
-  if (hour >= 10 && hour <= 14) return 0.9;
-  if (hour >= 22 || hour <= 4) return 0.72;
-  return 1;
+function toTimestamp(timestamp: string | number) {
+  return typeof timestamp === "number" ? timestamp : Date.parse(timestamp);
 }
 
-function getActiveReports(reports: UserWaitReport[]) {
-  const expirationCutoff = Date.now() - reportExpirationMs;
-  return reports.filter((report) => report.createdAt >= expirationCutoff);
-}
-
-function formatReportTimestamp(timestamp: number) {
+function formatReportTimestamp(timestamp: string | number) {
   return new Intl.DateTimeFormat(undefined, {
     hour: "numeric",
     minute: "2-digit"
-  }).format(timestamp);
+  }).format(toTimestamp(timestamp));
 }
 
-function getReportExpiresIn(timestamp: number) {
-  const remainingMinutes = Math.max(0, Math.ceil((timestamp + reportExpirationMs - Date.now()) / 60000));
+function getReportExpiresIn(expiresAt: string | number) {
+  const remainingMinutes = Math.max(0, Math.ceil((toTimestamp(expiresAt) - Date.now()) / 60000));
   if (remainingMinutes >= 60) {
     const hours = Math.floor(remainingMinutes / 60);
     const minutes = remainingMinutes % 60;
@@ -67,128 +58,134 @@ function getReportExpiresIn(timestamp: number) {
   return `${remainingMinutes}m`;
 }
 
-function formatElapsedTime(timestamp: number, now: number) {
-  const elapsedMinutes = Math.max(0, Math.floor((now - timestamp) / 60000));
+function formatElapsedTime(timestamp: string | number, now: number) {
+  const elapsedMinutes = Math.max(0, Math.floor((now - toTimestamp(timestamp)) / 60000));
   if (elapsedMinutes < 1) return "just now";
   if (elapsedMinutes < 60) return `${elapsedMinutes}m ago`;
   const elapsedHours = Math.floor(elapsedMinutes / 60);
   return `${elapsedHours}h ago`;
 }
 
+function formatCountdown(milliseconds: number) {
+  const totalSeconds = Math.max(0, Math.ceil(milliseconds / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${seconds.toString().padStart(2, "0")}`;
+}
+
 export function App() {
   const [now, setNow] = useState(() => Date.now());
-  const [estimateUpdatedAt, setEstimateUpdatedAt] = useState(() => Date.now());
+  const [airportCatalog, setAirportCatalog] = useState<Airport[]>([]);
+  const [catalogError, setCatalogError] = useState("");
+  const [estimateResponse, setEstimateResponse] = useState<EstimateResponse | null>(null);
+  const [estimateError, setEstimateError] = useState("");
+  const [estimateRefreshVersion, setEstimateRefreshVersion] = useState(0);
   const [query, setQuery] = useState("");
   const [airportCode, setAirportCode] = useState("JFK");
   const [selectedTerminal, setSelectedTerminal] = useState("T1");
   const [isAirportPickerOpen, setIsAirportPickerOpen] = useState(false);
   const [isTerminalPickerOpen, setIsTerminalPickerOpen] = useState(false);
+  const [isReportsModalOpen, setIsReportsModalOpen] = useState(false);
   const [terminalQuery, setTerminalQuery] = useState("");
   const [reportMinutes, setReportMinutes] = useState("");
   const [reportError, setReportError] = useState("");
-  const [estimateView, setEstimateView] = useState<EstimateView>("historical");
-  const [userReports, setUserReports] = useState<UserWaitReport[]>(() => {
-    try {
-      const storedReports = window.localStorage.getItem(reportStorageKey);
-      return storedReports ? getActiveReports(JSON.parse(storedReports) as UserWaitReport[]) : [];
-    } catch {
-      return [];
-    }
-  });
-  const arrivalHour = new Date(now).getHours();
+  const [isSubmittingReport, setIsSubmittingReport] = useState(false);
+  const [reportCooldown, setReportCooldown] = useState<{ scope: string; until: number } | null>(null);
+  const [reportQueueType, setReportQueueType] = useState<QueueType>("GENERAL");
+  const [estimateView, setEstimateView] = useState<EstimateView>("general");
+  const estimateRefreshMinute = Math.floor(now / 60000);
 
-  const selectedAirport = airports.find((airport) => airport.code === airportCode) ?? airports[0];
+  const selectedAirport = airportCatalog.find((airport) => airport.code === airportCode) ?? airportCatalog[0];
+  const airportTimeZone = selectedAirport?.timeZoneId ?? getAirportTimeZone(selectedAirport?.code ?? airportCode);
+  const arrivalHour = getHourInTimeZone(now, airportTimeZone);
+  const airportLocalTime = formatAirportLocalTime(now, airportTimeZone);
+  const activeQueueType: QueueType = estimateView === "precheck" ? "TSA_PRECHECK" : "GENERAL";
 
   const filteredAirports = useMemo(() => {
     const normalized = query.trim().toLowerCase();
-    if (!normalized) return airports;
-    return airports.filter((airport) =>
+    if (!normalized) return airportCatalog;
+    return airportCatalog.filter((airport) =>
       [airport.code, airport.name, airport.city, airport.country].join(" ").toLowerCase().includes(normalized)
     );
-  }, [query]);
+  }, [airportCatalog, query]);
 
   const filteredTerminals = useMemo(() => {
     const normalized = terminalQuery.trim().toLowerCase();
-    if (!normalized) return selectedAirport.terminals;
-    return selectedAirport.terminals.filter((terminal) => terminal.toLowerCase().includes(normalized));
-  }, [selectedAirport.terminals, terminalQuery]);
+    const terminals = selectedAirport?.terminals ?? [];
+    if (!normalized) return terminals;
+    return terminals.filter((terminal) => terminal.toLowerCase().includes(normalized));
+  }, [selectedAirport, terminalQuery]);
 
-  const estimate = useMemo(() => {
-    const averageDailyPassengers = selectedAirport.annualPassengers / 365;
-    const annualTrafficLoad = clamp((averageDailyPassengers / 300000) * 100, 12, 100);
-    const passengerPressure = Math.max(0, averageDailyPassengers - 45000) / 23000;
-    const terminalIndex = Math.max(0, selectedAirport.terminals.indexOf(selectedTerminal));
-    const terminalAdjustment =
-      selectedAirport.terminals.length > 1 ? (terminalIndex / (selectedAirport.terminals.length - 1)) * 4 - 2 : 0;
-    const raw =
-      (selectedAirport.baselineWait +
-        annualTrafficLoad * 0.08 +
-        passengerPressure +
-        profileAdjustments[selectedAirport.trafficProfile] +
-        terminalAdjustment) *
-      getTimeBandMultiplier(arrivalHour);
-    const minutes = Math.round(clamp(raw, 4, 95));
-    const confidence = clamp(
-      92 -
-        Math.abs(annualTrafficLoad - 60) * 0.18 -
-        (selectedAirport.trafficProfile === "Mega hub" ? 5 : 0),
-      58,
-      94
-    );
+  const activeEstimateResponse = estimateResponse?.queueType === activeQueueType ? estimateResponse : null;
+  const userEstimate = activeEstimateResponse?.traveler ?? null;
+  const matchingUserReports = activeEstimateResponse?.activeReports ?? [];
+  const hasTsaPreCheck = selectedAirport?.tsaPrecheckAvailable ?? false;
+  const reportScope = `${airportCode}:${selectedTerminal}:${reportQueueType}`;
+  const cooldownUntil = reportCooldown?.scope === reportScope ? reportCooldown.until : 0;
+  const submissionCooldownRemaining = Math.max(0, cooldownUntil - now);
+  const submissionCooldownCountdown = formatCountdown(submissionCooldownRemaining);
+  const clockIntervalMs = submissionCooldownRemaining > 0 ? 1000 : 30000;
 
-    return {
-      minutes,
-      low: Math.max(3, minutes - 7),
-      high: minutes + 9,
-      confidence: Math.round(confidence)
-    };
-  }, [arrivalHour, selectedAirport, selectedTerminal]);
-
-
-  const matchingUserReports = useMemo(() => {
-    return userReports
-      .filter(
-        (report) =>
-          report.airportCode === selectedAirport.code &&
-          report.terminal === selectedTerminal
-      )
-      .slice(0, 8);
-  }, [selectedAirport.code, selectedTerminal, userReports]);
-
-  const latestSubmissionAt = matchingUserReports[0]?.createdAt ?? 0;
-  const submissionCooldownRemaining = Math.max(0, latestSubmissionAt + submissionCooldownMs - now);
-  const submissionCooldownMinutes = Math.ceil(submissionCooldownRemaining / 60000);
-
-  const userEstimate = useMemo(() => {
-    if (matchingUserReports.length === 0) return null;
-    const totalMinutes = matchingUserReports.reduce((sum, report) => sum + report.minutes, 0);
-    const minutes = Math.round(totalMinutes / matchingUserReports.length);
-
-    return {
-      minutes,
-      low: Math.max(1, minutes - 5),
-      high: minutes + 6,
-      count: matchingUserReports.length
-    };
-  }, [matchingUserReports]);
+  const activeEstimateView = estimateView;
 
   useEffect(() => {
-    setEstimateView(userEstimate ? "user" : "historical");
-  }, [airportCode, selectedTerminal, userEstimate]);
-
-  const activeEstimateView: EstimateView = userEstimate ? estimateView : "historical";
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 30000);
+    const timer = window.setInterval(() => setNow(Date.now()), clockIntervalMs);
     return () => window.clearInterval(timer);
+  }, [clockIntervalMs]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    listAirports(controller.signal)
+      .then((catalog) => {
+        if (catalog.length === 0) {
+          setCatalogError("The airport API returned an empty airport catalog.");
+          return;
+        }
+
+        setAirportCatalog(catalog);
+        setCatalogError("");
+
+        const initialAirport = catalog.find((airport) => airport.code === airportCode) ?? catalog[0];
+        if (initialAirport && initialAirport.code !== airportCode) {
+          setAirportCode(initialAirport.code);
+          setSelectedTerminal(initialAirport.terminals[0] ?? "");
+        }
+      })
+      .catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === "AbortError") return;
+        setCatalogError(error instanceof Error ? error.message : "Could not load the airport catalog.");
+      });
+
+    return () => controller.abort();
   }, []);
 
   useEffect(() => {
-    setEstimateUpdatedAt(Date.now());
-  }, [airportCode, arrivalHour, selectedTerminal]);
+    if (!selectedAirport || !selectedTerminal) return;
+
+    const controller = new AbortController();
+    setEstimateResponse(null);
+    setEstimateError("");
+
+    if (activeQueueType === "TSA_PRECHECK" && !hasTsaPreCheck) {
+      return () => controller.abort();
+    }
+
+    getEstimate(selectedAirport.code, selectedTerminal, activeQueueType, arrivalHour, controller.signal)
+      .then((response) => {
+        setEstimateResponse(response);
+      })
+      .catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === "AbortError") return;
+        setEstimateResponse(null);
+        setEstimateError(error instanceof Error ? error.message : "Could not load the wait estimate.");
+      });
+
+    return () => controller.abort();
+  }, [activeQueueType, arrivalHour, estimateRefreshMinute, estimateRefreshVersion, hasTsaPreCheck, selectedAirport, selectedTerminal]);
 
   useEffect(() => {
-    if (!isAirportPickerOpen && !isTerminalPickerOpen) return;
+    if (!isAirportPickerOpen && !isTerminalPickerOpen && !isReportsModalOpen) return;
 
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
@@ -197,6 +194,7 @@ export function App() {
       if (event.key === "Escape") {
         setIsAirportPickerOpen(false);
         setIsTerminalPickerOpen(false);
+        setIsReportsModalOpen(false);
       }
     }
 
@@ -205,39 +203,31 @@ export function App() {
       document.body.style.overflow = previousOverflow;
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [isAirportPickerOpen, isTerminalPickerOpen]);
-
-  useEffect(() => {
-    const activeReports = getActiveReports(userReports);
-    if (activeReports.length !== userReports.length) {
-      setUserReports(activeReports);
-      return;
-    }
-    window.localStorage.setItem(reportStorageKey, JSON.stringify(activeReports));
-  }, [userReports]);
+  }, [isAirportPickerOpen, isReportsModalOpen, isTerminalPickerOpen]);
 
   function selectAirport(code: string) {
-    const nextAirport = airports.find((airport) => airport.code === code);
+    const nextAirport = airportCatalog.find((airport) => airport.code === code);
     setAirportCode(code);
     setSelectedTerminal(nextAirport?.terminals[0] ?? "");
     setQuery("");
     setTerminalQuery("");
     setReportError("");
+    setReportQueueType("GENERAL");
     setIsAirportPickerOpen(false);
     setIsTerminalPickerOpen(false);
   }
 
-  function submitUserReport(event: FormEvent<HTMLFormElement>) {
+  async function submitUserReport(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const latestMatchingReport = userReports.find(
-      (report) => report.airportCode === selectedAirport.code && report.terminal === selectedTerminal
-    );
-    const cooldownRemaining = latestMatchingReport
-      ? latestMatchingReport.createdAt + submissionCooldownMs - Date.now()
-      : 0;
+    if (!selectedAirport) return;
 
-    if (cooldownRemaining > 0) {
-      setReportError(`Wait ${Math.ceil(cooldownRemaining / 60000)} more minute${cooldownRemaining > 60000 ? "s" : ""} before submitting again.`);
+    if (reportQueueType === "TSA_PRECHECK" && !hasTsaPreCheck) {
+      setReportError(`TSA PreCheck is not available at ${selectedAirport.code}.`);
+      return;
+    }
+
+    if (submissionCooldownRemaining > 0) {
+      setReportError(`Wait ${submissionCooldownCountdown} before submitting again.`);
       return;
     }
 
@@ -255,23 +245,60 @@ export function App() {
       return;
     }
 
-    setUserReports((reports) => [
-      {
-        airportCode: selectedAirport.code,
-        terminal: selectedTerminal,
-        minutes: Math.round(clamp(minutes, 1, 120)),
-        createdAt: Date.now()
-      },
-      ...reports
-    ]);
-    setReportMinutes("");
-    setReportError("");
+    setIsSubmittingReport(true);
+    try {
+      const created = await createWaitReport(
+        {
+          airportCode: selectedAirport.code,
+          terminal: selectedTerminal,
+          queueType: reportQueueType,
+          minutes
+        },
+        getReporterId()
+      );
+
+      setReportCooldown({ scope: reportScope, until: Date.parse(created.createdAt) + submissionCooldownMs });
+      setNow(Date.now());
+      setReportMinutes("");
+      setReportError("");
+      setEstimateView(reportQueueType === "TSA_PRECHECK" ? "precheck" : "general");
+      setEstimateRefreshVersion((version) => version + 1);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 429 && error.retryAfterSeconds) {
+        setReportCooldown({ scope: reportScope, until: Date.now() + error.retryAfterSeconds * 1000 });
+        setNow(Date.now());
+      }
+      setReportError(error instanceof Error ? error.message : "The wait report could not be submitted.");
+    } finally {
+      setIsSubmittingReport(false);
+    }
   }
 
   function adjustReportMinutes(delta: number) {
     const currentMinutes = Number(reportMinutes) || 0;
     setReportMinutes(String(Math.round(clamp(currentMinutes + delta, 1, 120))));
     setReportError("");
+  }
+
+  function handleEstimateKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
+    event.preventDefault();
+    setIsReportsModalOpen(true);
+  }
+
+  if (!selectedAirport) {
+    return (
+      <main className="app-shell">
+        <section className="intro">
+          <div className="eyebrow">
+            <ShieldCheck size={18} />
+            Airport security wait time estimator ✈️
+          </div>
+          <h1>Check before you join the line</h1>
+          <p>{catalogError || "Loading airports…"}</p>
+        </section>
+      </main>
+    );
   }
 
   return (
@@ -327,44 +354,83 @@ export function App() {
           <button
             type="button"
             role="tab"
-            aria-selected={activeEstimateView === "historical"}
-            onClick={() => setEstimateView("historical")}
+            aria-selected={activeEstimateView === "general"}
+            onClick={() => setEstimateView("general")}
           >
-            Historical data
+            General
           </button>
           <button
             type="button"
             role="tab"
-            aria-selected={activeEstimateView === "user"}
-            disabled={!userEstimate}
-            onClick={() => setEstimateView("user")}
+            aria-selected={activeEstimateView === "precheck"}
+            onClick={() => setEstimateView("precheck")}
           >
-            Traveler Reports
+            TSA PreCheck
           </button>
         </div>
 
         <div className="estimate-grid" aria-live="polite">
-          {activeEstimateView === "historical" ? (
-            <div className="estimate-panel historical-estimate" role="tabpanel">
-              <span className="estimate-history" aria-hidden="true">
-                <History size={38} />
+          {activeEstimateView === "precheck" ? (
+            <div
+              className={`estimate-panel precheck-estimate${hasTsaPreCheck ? "" : " is-unavailable"}`}
+              role="button"
+              tabIndex={0}
+              aria-haspopup="dialog"
+              aria-label="View active TSA PreCheck reports"
+              onClick={(event) => {
+                if ((event.target as HTMLElement).closest("a")) return;
+                setIsReportsModalOpen(true);
+              }}
+              onKeyDown={handleEstimateKeyDown}
+            >
+              <span className="estimate-precheck" aria-hidden="true">
+                <ShieldCheck size={38} />
               </span>
-              <span className="panel-label">Historical estimate</span>
-              <strong>{estimate.minutes} min</strong>
+              <strong className={hasTsaPreCheck ? undefined : "precheck-status"}>
+                {hasTsaPreCheck ? (userEstimate ? `${userEstimate.minutes} min` : "--") : "Not offered"}
+              </strong>
               <span className="estimate-location">
-                {selectedAirport.code} · Terminal {selectedTerminal}
+                {selectedAirport.code} · Terminal {selectedTerminal} · TSA PreCheck®
               </span>
               <span className="estimate-range">
-                {estimate.low}-{estimate.high} min range · {estimate.confidence}% confidence
+                {!hasTsaPreCheck
+                  ? "This airport does not offer TSA PreCheck®"
+                  : userEstimate
+                    ? `${userEstimate.low}-${userEstimate.high} min range · ${userEstimate.reportCount} recent report${
+                        userEstimate.reportCount === 1 ? "" : "s"
+                      }`
+                    : estimateError || "No recent TSA PreCheck reports"
+                }
               </span>
-              <p className="estimate-note">Based on historical passenger traffic and airport profile data.</p>
-              <span className="estimate-age" aria-live="off">
-                <Clock3 size={15} />
-                Updated {formatElapsedTime(estimateUpdatedAt, now)}
-              </span>
+              <p className="estimate-note">
+                {hasTsaPreCheck
+                  ? "Based on TSA PreCheck traveler reports from the last 4 hours. Lane hours may vary."
+                  : "This airport does not offer TSA PreCheck®"}
+              </p>
+              {hasTsaPreCheck ? (
+                <span className="estimate-age" aria-live="off">
+                  <Clock3 size={15} />
+                  {matchingUserReports[0]
+                    ? `Latest report ${formatElapsedTime(matchingUserReports[0].createdAt, now)}`
+                    : "Waiting for a current TSA PreCheck report"}
+                </span>
+              ) : (
+                <a className="estimate-age" href={tsaPreCheckUrl} target="_blank" rel="noreferrer">
+                  <ExternalLink size={15} />
+                  View participating TSA PreCheck airports
+                </a>
+              )}
             </div>
           ) : (
-            <div className="estimate-panel user-estimate" role="tabpanel">
+            <div
+              className="estimate-panel user-estimate"
+              role="button"
+              tabIndex={0}
+              aria-haspopup="dialog"
+              aria-label="View active General reports"
+              onClick={() => setIsReportsModalOpen(true)}
+              onKeyDown={handleEstimateKeyDown}
+            >
               <span className="estimate-hourglass" aria-hidden="true">
                 <Hourglass size={34} />
                 <span className="hourglass-sand">
@@ -373,19 +439,18 @@ export function App() {
                   <i />
                 </span>
               </span>
-              <span className="panel-label">User data estimate</span>
               <strong>{userEstimate ? `${userEstimate.minutes} min` : "--"}</strong>
               <span className="estimate-location">
-                {selectedAirport.code} · Terminal {selectedTerminal}
+                {selectedAirport.code} · Terminal {selectedTerminal} · General
               </span>
               <span className="estimate-range">
                 {userEstimate
-                  ? `${userEstimate.low}-${userEstimate.high} min range · ${userEstimate.count} recent report${
-                      userEstimate.count === 1 ? "" : "s"
+                  ? `${userEstimate.low}-${userEstimate.high} min range · ${userEstimate.reportCount} recent report${
+                      userEstimate.reportCount === 1 ? "" : "s"
                     }`
-                  : "Add a report to calculate this estimate"}
+                  : estimateError || "No recent General reports"}
               </span>
-              <p className="estimate-note">Based on traveler-submitted wait times from the last 4 hours.</p>
+              <p className="estimate-note">Based on General-line traveler reports from the last 4 hours.</p>
               <span className="estimate-age" aria-live="off">
                 <Clock3 size={15} />
                 {matchingUserReports[0]
@@ -397,8 +462,33 @@ export function App() {
         </div>
 
         <form className="report-panel" onSubmit={submitUserReport} noValidate>
-          <label>
+          <div className="report-fields">
             <span>Report current wait</span>
+            <div className="report-queue-switch" role="group" aria-label="Security line reported">
+              <button
+                className={reportQueueType === "GENERAL" ? "selected" : undefined}
+                type="button"
+                aria-pressed={reportQueueType === "GENERAL"}
+                onClick={() => {
+                  setReportQueueType("GENERAL");
+                  setReportError("");
+                }}
+              >
+                General
+              </button>
+              <button
+                className={reportQueueType === "TSA_PRECHECK" ? "selected" : undefined}
+                type="button"
+                aria-pressed={reportQueueType === "TSA_PRECHECK"}
+                disabled={!hasTsaPreCheck}
+                onClick={() => {
+                  setReportQueueType("TSA_PRECHECK");
+                  setReportError("");
+                }}
+              >
+                TSA PreCheck
+              </button>
+            </div>
             <div className="time-stepper">
               <button
                 type="button"
@@ -446,33 +536,19 @@ export function App() {
             )}
             {!reportError && submissionCooldownRemaining > 0 && (
               <span className="cooldown-note" id="report-cooldown" aria-live="polite">
-                Another report for this terminal can be submitted in {submissionCooldownMinutes}m.
+                Another {reportQueueType === "TSA_PRECHECK" ? "TSA PreCheck" : "General"} report for this terminal can
+                be submitted in {submissionCooldownCountdown}.
               </span>
             )}
-          </label>
-          <button type="submit" disabled={submissionCooldownRemaining > 0}>
-            {submissionCooldownRemaining > 0 ? `Submit in ${submissionCooldownMinutes}m` : "Add Wait Time"}
+          </div>
+          <button type="submit" disabled={submissionCooldownRemaining > 0 || isSubmittingReport}>
+            {isSubmittingReport
+              ? "Submitting…"
+              : submissionCooldownRemaining > 0
+                ? `Submit in ${submissionCooldownCountdown}`
+                : "Add Wait Time"}
           </button>
         </form>
-
-        {matchingUserReports.length > 0 && (
-          <div className="report-list" aria-label="Active user reports">
-            <div className="report-list-heading">
-              <span className="report-list-title">Active reports</span>
-              <small>Reports expire after 4 hours.</small>
-            </div>
-            <div className="report-list-items">
-              {matchingUserReports.map((report) => (
-                <div className="report-row" key={`${report.airportCode}-${report.terminal}-${report.createdAt}`}>
-                  <strong>{report.minutes} min</strong>
-                  <span>
-                    Reported {formatReportTimestamp(report.createdAt)} · expires in {getReportExpiresIn(report.createdAt)}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
 
         <div className="details-panel">
           <div className="airport-heading">
@@ -531,24 +607,61 @@ export function App() {
             <div>
               <span>
                 <CalendarDays size={16} />
-                Time profile
+                Airport local time
               </span>
-              <strong>{arrivalHour.toString().padStart(2, "0")}:00 local browser time</strong>
+              <strong>{airportLocalTime}</strong>
             </div>
           </div>
 
-          <div className="source-note">
-            <BadgeInfo size={18} />
-            <p>
-              Estimate uses sourced passenger traffic and terminal data from{" "}
-              <a href={selectedAirport.dataSourceUrl} target="_blank" rel="noreferrer">
-                {selectedAirport.dataSourceName}
-              </a>
-              , terminal coverage, traffic profile, and current time-of-day weighting.
-            </p>
-          </div>
         </div>
       </section>
+
+      {isReportsModalOpen && (
+        <div
+          className="picker-backdrop reports-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setIsReportsModalOpen(false);
+          }}
+        >
+          <section className="picker-modal reports-modal" role="dialog" aria-modal="true" aria-labelledby="reports-modal-title">
+            <header className="picker-header">
+              <div>
+                <span>
+                  {selectedAirport.code} · Terminal {selectedTerminal}
+                </span>
+                <h2 id="reports-modal-title">
+                  Active {activeQueueType === "TSA_PRECHECK" ? "TSA PreCheck" : "General"} reports
+                </h2>
+              </div>
+              <button type="button" onClick={() => setIsReportsModalOpen(false)} aria-label="Close active reports">
+                <X size={20} />
+              </button>
+            </header>
+
+            <div className="report-list modal-report-list" aria-label="Active user reports">
+              <div className="report-list-heading">
+                <small>Reports expire after 4 hours.</small>
+              </div>
+              {matchingUserReports.length > 0 ? (
+                <div className="report-list-items">
+                  {matchingUserReports.map((report) => (
+                    <div className="report-row" key={report.id}>
+                      <strong>{report.minutes} min</strong>
+                      <span>
+                        Reported {formatReportTimestamp(report.createdAt)} · expires in {getReportExpiresIn(report.expiresAt)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="picker-empty">
+                  No active {activeQueueType === "TSA_PRECHECK" ? "TSA PreCheck" : "General"} reports yet.
+                </p>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
 
       {isAirportPickerOpen && (
         <div

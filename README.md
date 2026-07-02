@@ -7,26 +7,33 @@ A mobile-friendly React app for estimating airport security wait times at major 
 - Searchable airport selector with U.S. and international airports
 - Includes Raleigh-Durham International Airport (RDU)
 - Responsive layout for phone, tablet, and desktop screens
-- Wait-time estimate based on sourced passenger-volume data, terminal metadata, airport profile, and time-of-day weighting
-- Separate historical and user-reported wait estimates
+- API-backed wait estimates based on sourced passenger-volume data, terminal metadata, airport profile, and time-of-day weighting
+- Separate General and TSA PreCheck traveler-report estimates
+- Queue-specific traveler submissions with four-hour expiration and a one-minute submission cooldown
 - Simple airport search, per-airport terminal tuning, traveler wait reports, and source cards for the data behind each estimate
 
-## Data Model
+## Backend integration
 
-Airport data lives in `src/data.ts`. Each airport includes:
+The UI uses the sibling `airport-security-api` as its source of truth for:
 
-- Airport code, name, city, country, and region
-- Terminal list
-- Baseline security wait used by the estimator model
-- Annual passenger volume and derived average daily volume
-- Data year, source name, and source URL
-- Traffic profile used to tune the wait-time model
+- Airport and terminal metadata
+- Historical and traveler estimates
+- Active traveler reports
+- Report validation, persistence, expiration, and cooldown enforcement
 
-The current app uses curated local airport records with sourced public passenger-traffic data. Real-time checkpoint wait times are not consistently published across U.S. and international airports, so the app treats security waits as estimates derived from real traffic data, airport profile, terminal coverage, current time of day, and optional traveler-submitted reports stored in the browser. User reports include timestamps, expire after 4 hours, and expired reports are excluded from the user-data estimate.
+The browser keeps only a stable anonymous reporter ID in local storage. Wait reports and calculations live in the API.
+
+Development defaults to `http://localhost:8080/api/v1`. Production uses `.env.production` and expects the API to be reverse-proxied through the UI domain at `/api/v1`. If the API is deployed on a separate domain, update that file before building:
+
+```dotenv
+VITE_API_BASE_URL=https://api.example.com/api/v1
+```
+
+The separate API domain must allow the deployed UI origin in its CORS configuration.
 
 ## Data Sources
 
-The airport records reference public airport traffic sources such as:
+The airport records returned by the API reference public traffic sources such as:
 
 - ACI-style 2024 busiest airport passenger traffic rankings
 - Port Authority airport statistics for JFK
@@ -34,7 +41,7 @@ The airport records reference public airport traffic sources such as:
 - RDU Airport Authority passenger traffic reporting
 - Airport operator statistics for airports such as Changi and Sydney where available
 
-Each airport record includes its own `dataSourceUrl` in `src/data.ts`.
+Each airport response includes its source name and URL for display in the UI.
 
 ## Getting Started
 
@@ -44,7 +51,14 @@ Install dependencies:
 npm install
 ```
 
-Start the development server:
+Start `airport-security-api` from the sibling repository:
+
+```bash
+cd ../airport-security-api
+./gradlew bootRun
+```
+
+Then start the UI:
 
 ```bash
 npm run dev
